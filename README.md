@@ -51,3 +51,13 @@ Copy `index.html` to your phone (AirDrop, Files, or local Wi-Fi server) and open
 - Strict Content Security Policy (`connect-src 'none'`, `default-src 'none'`) blocks all outbound network activity.
 - Files larger than 20 MB or 64 megapixels are rejected to keep mobile tabs responsive.
 - **Video export note**: Browser `MediaRecorder` support varies across Safari/mobile builds. Output bitrate/frame rate depends on your browser encoder; for vertical 9:16 Reels at highest quality, use **Film View** with macOS/iOS screen recording.
+
+## Regression checks
+
+With a current Node.js installation (no npm dependencies required), run:
+
+```bash
+node --test tests/core.test.mjs
+```
+
+These checks parse the real inline application JavaScript and test image-header validation, crop geometry, luminance mapping, ASCII sampling, export filename safety and offline policy. Browser-dependent features (canvas rendering and MediaRecorder export) should also be checked interactively with the synthetic sample.
