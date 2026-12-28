@@ -989,9 +989,11 @@
   let lastFrameTime = 0;
   let filmIdleTimer = 0;
   let feedbackTimer = 0;
+  let importToken = 0;
   let activeRecorder = null;
   let recordChunks = [];
   let recordCancelled = false;
+  let recordTimer = 0;
 
   // Measure real OS monospace glyph aspect ratio for exact circle preservation
   function measureCellAspect() {
@@ -1782,6 +1784,7 @@
   }
 
   function loadSource(canvas, name, origW, origH) {
+    importToken++;
     state.sourceCanvas = canvas;
     state.sourceName = name;
     state.sourceWidth = origW;
@@ -1793,11 +1796,14 @@
   }
 
   async function handleFile(file) {
+    const token = ++importToken;
     try {
       const decoded = await decodeImageFile(file);
+      if (token !== importToken) return;
       loadSource(decoded.canvas, decoded.name, decoded.origW, decoded.origH);
       showFeedback(`Loaded ${decoded.name}`);
     } catch (err) {
+      if (token !== importToken) return;
       showError(err instanceof Error ? err.message : 'Unable to load image.');
     }
   }
@@ -1881,15 +1887,19 @@
     const exportCanvas = document.createElement('canvas');
     const savedProgress = state.progress;
     const renderProgress = state.animMode === 'static' || savedProgress >= 1 ? 1 : savedProgress;
-    renderAsciiToCanvas(exportCanvas, outW, outH, 1, renderProgress);
-    exportCanvas.toBlob((blob) => {
-      if (!blob) {
-        showFeedback('PNG export failed.', true);
-        return;
-      }
-      downloadBlob(blob, `${safeBaseName()}.png`);
-      showFeedback(`Saved PNG (${outW}×${outH})`);
-    }, 'image/png');
+    try {
+      renderAsciiToCanvas(exportCanvas, outW, outH, 1, renderProgress);
+      exportCanvas.toBlob((blob) => {
+        if (!blob) {
+          showFeedback('PNG export failed.', true);
+          return;
+        }
+        downloadBlob(blob, `${safeBaseName()}.png`);
+        showFeedback(`Saved PNG (${outW}×${outH})`);
+      }, 'image/png');
+    } catch {
+      showFeedback('PNG export failed.', true);
+    }
   }
 
   function getSupportedVideoMime() {
@@ -1941,10 +1951,10 @@
       state.progress = 0;
       setPlaying(true);
 
-      recorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) recordChunks.push(e.data);
-      };
-      recorder.onstop = () => {
+      let recordErrored = false;
+      const finalizeRecording = () => {
+        clearTimeout(recordTimer);
+        recordTimer = 0;
         stream.getTracks().forEach((t) => t.stop());
         activeRecorder = null;
         state.animMode = prevMode;
@@ -1955,12 +1965,31 @@
           syncControls();
         }
         els.btnVideo.textContent = `Record loop (${fmt.ext.toUpperCase()})`;
+      };
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) recordChunks.push(e.data);
+      };
+      recorder.onerror = () => {
+        recordErrored = true;
+        if (recorder.state !== 'inactive') {
+          try { recorder.stop(); } catch { finalizeRecording(); }
+        } else {
+          finalizeRecording();
+        }
+        showFeedback('Video recording failed in this browser.', true);
+      };
+      recorder.onstop = () => {
+        finalizeRecording();
+        if (recordErrored) return;
         if (!recordCancelled && recordChunks.length > 0) {
           const blob = new Blob(recordChunks, { type: fmt.mime.split(';')[0] });
           downloadBlob(blob, `${safeBaseName()}.${fmt.ext}`);
           showFeedback(`Saved ${fmt.ext.toUpperCase()} loop`);
         } else if (recordCancelled) {
           showFeedback('Recording cancelled.');
+        } else {
+          showFeedback('No video frames captured.', true);
         }
       };
 
@@ -1968,7 +1997,7 @@
       els.btnVideo.textContent = 'Stop recording…';
       showFeedback('Recording 4s reveal…');
 
-      setTimeout(() => {
+      recordTimer = setTimeout(() => {
         if (activeRecorder === recorder && recorder.state === 'recording') {
           recorder.stop();
         }
@@ -2075,6 +2104,7 @@
       state.filmMode = false;
       els.app.classList.remove('film-mode', 'film-idle');
       els.btnFilm.setAttribute('aria-pressed', 'false');
+      els.btnFilm.focus();
       requestAnimationFrame(() => renderMainStage());
     }
   });
@@ -2204,8 +2234,11 @@
 
   // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
-    const tag = (e.target && e.target.tagName) || '';
+    const target = e.target;
+    const tag = (target && target.tagName) || '';
     const isEditing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+    const isButtonLike = tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY' ||
+      Boolean(target && target.getAttribute && target.getAttribute('role') === 'button');
     if (e.key === 'Escape') {
       if (state.filmMode) { setFilmMode(false); return; }
       clearError();
@@ -2213,6 +2246,7 @@
     }
     if (isEditing || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === ' ') {
+      if (isButtonLike) return;
       e.preventDefault();
       setPlaying(!state.playing);
     } else if (e.key === 'f' || e.key === 'F') {
@@ -2233,6 +2267,15 @@
   window.addEventListener('resize', () => {
     renderPreview();
     renderMainStage();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      stopAnimLoop();
+    } else if (state.playing && state.animMode !== 'static' && !state.reducedMotion) {
+      lastFrameTime = 0;
+      if (!rafId) rafId = requestAnimationFrame(tickAnimation);
+    }
   });
 
   // Reduced-motion media query listener

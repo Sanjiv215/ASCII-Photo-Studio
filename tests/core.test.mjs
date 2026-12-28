@@ -142,3 +142,197 @@ test('ASCII grid samples black, white and transparent pixels deterministically',
   assert.deepEqual(Array.from(result.rgb.slice(0, 9)), [0,0,0,255,255,255,0,0,0]);
   assert.equal(buildAsciiGrid().text, result.text);
 });
+
+function bootStudio(overrides = {}) {
+  const winListeners = {};
+  const docListeners = {};
+  const elements = new Map();
+  const noop = () => {};
+  const makeCtx = () => new Proxy({
+    measureText: () => ({ width: 8 }),
+    createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+    createLinearGradient: () => ({ addColorStop: noop }),
+    createRadialGradient: () => ({ addColorStop: noop }),
+    getImageData: (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+  }, { get: (t, k) => (k in t ? t[k] : noop) });
+  const makeEl = (tag = 'DIV') => {
+    const classes = new Set();
+    const listeners = {};
+    return {
+      tagName: tag, value: '', textContent: '', disabled: false,
+      width: 100, height: 100, style: {}, focused: false,
+      parentElement: { clientWidth: 800, clientHeight: 600 },
+      classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), toggle: (c, f) => f ? classes.add(c) : classes.delete(c), contains: (c) => classes.has(c) },
+      addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
+      trigger: (type, ev = {}) => { for (const fn of listeners[type] || []) fn(ev); },
+      setAttribute: noop, getAttribute: () => null,
+      focus() { this.focused = true; },
+      getContext: () => makeCtx(),
+      captureStream: () => ({ getTracks: () => [{ stop: noop }] }),
+      toBlob: (cb) => cb(new Blob(['png'], { type: 'image/png' })),
+      requestFullscreen: () => Promise.resolve(),
+      getBoundingClientRect: () => ({ width: 200, height: 120 }),
+      remove: noop, click: noop, select: noop,
+    };
+  };
+  let nextRaf = 1;
+  const activeRafs = new Set();
+  const doc = {
+    hidden: false,
+    fullscreenElement: null,
+    documentElement: { style: { setProperty: noop } },
+    body: { appendChild: noop },
+    getElementById: (id) => { if (!elements.has(id)) elements.set(id, makeEl()); return elements.get(id); },
+    createElement: (tag) => makeEl(tag.toUpperCase()),
+    querySelectorAll: () => [],
+    addEventListener: (type, fn) => { (docListeners[type] ||= []).push(fn); },
+    exitFullscreen: () => Promise.resolve(),
+  };
+  const win = {
+    devicePixelRatio: 1,
+    innerWidth: 1280,
+    innerHeight: 800,
+    matchMedia: () => ({ matches: false, addEventListener: noop }),
+    addEventListener: (type, fn) => { (winListeners[type] ||= []).push(fn); },
+  };
+  const ctx = vm.createContext({
+    window: win, document: doc, navigator: {},
+    getComputedStyle: () => ({ getPropertyValue: () => 'monospace' }),
+    requestAnimationFrame: () => { const id = nextRaf++; activeRafs.add(id); return id; },
+    cancelAnimationFrame: (id) => { activeRafs.delete(id); },
+    setTimeout, clearTimeout, Blob, URL: { createObjectURL: () => 'blob:test', revokeObjectURL: noop },
+    Uint8Array, Uint8ClampedArray, Float32Array, Error, Promise,
+    ...overrides,
+  });
+  vm.runInContext(script, ctx);
+  return { ctx, doc, elements, winListeners, docListeners, activeRafs };
+}
+
+test('async image import race ignores stale decode results and stale errors', async () => {
+  const errorEl = [];
+  const loaded = [];
+  let token = 0;
+  let settleFirst, rejectSecond;
+  const state = { sourceName: 'initial' };
+  const loadSource = (_c, name) => { token++; state.sourceName = name; loaded.push(name); };
+  const showError = (msg) => errorEl.push(msg);
+  const showFeedback = noop;
+  function noop() {}
+  const decodeImageFile = (file) => file.id === 1
+    ? new Promise((r) => { settleFirst = r; })
+    : new Promise((_r, rej) => { rejectSecond = rej; });
+  const ctx = vm.createContext({
+    state, loadSource, showError, showFeedback, decodeImageFile,
+    importToken: token, Error,
+  });
+  // Use the real handleFile and loadSource from index.html
+  vm.runInContext([
+    'let importToken = 0;',
+    routine('loadSource').replace('clearError();\n    syncControls();\n    recomputeAndRender();', 'loaded.push(name);'),
+    routine('handleFile'),
+  ].join('\n'), Object.assign(ctx, { loaded, clearError: noop, syncControls: noop, recomputeAndRender: noop }));
+
+  const p1 = ctx.handleFile({ id: 1 });
+  const p2 = ctx.handleFile({ id: 2 });
+  // Supersede both with a synchronous sample load
+  ctx.loadSource({}, 'synthetic-optic-study', 100, 100);
+  settleFirst({ canvas: {}, name: 'slow-old.png', origW: 10, origH: 10 });
+  rejectSecond(new Error('stale decode failure'));
+  await Promise.all([p1, p2]);
+
+  assert.equal(state.sourceName, 'synthetic-optic-study');
+  assert.deepEqual(loaded, ['synthetic-optic-study']);
+  assert.deepEqual(errorEl, []);
+});
+
+test('Space shortcut does not hijack focused buttons and fullscreen exit restores focus', () => {
+  const { elements, winListeners, docListeners, doc } = bootStudio();
+  const btnPlay = elements.get('btn-play');
+  const btnFilm = elements.get('btn-film');
+  assert.equal(btnPlay.getAttribute ? undefined : undefined, undefined);
+
+  // Space on a button must not preventDefault or toggle playback
+  let prevented = false;
+  const beforeText = btnPlay.textContent;
+  for (const fn of winListeners.keydown) {
+    fn({ key: ' ', target: { tagName: 'BUTTON', getAttribute: () => null }, preventDefault: () => { prevented = true; } });
+  }
+  assert.equal(prevented, false);
+  assert.equal(btnPlay.textContent, beforeText);
+
+  // Space on body toggles playback
+  for (const fn of winListeners.keydown) {
+    fn({ key: ' ', target: { tagName: 'BODY', getAttribute: () => null }, preventDefault: () => { prevented = true; } });
+  }
+  assert.equal(prevented, true);
+
+  // Enter film mode then simulate native fullscreen exit
+  for (const fn of winListeners.keydown) {
+    fn({ key: 'f', target: { tagName: 'BODY', getAttribute: () => null }, preventDefault: () => {} });
+  }
+  btnFilm.focused = false;
+  doc.fullscreenElement = null;
+  for (const fn of docListeners.fullscreenchange) fn();
+  assert.equal(btnFilm.focused, true);
+});
+
+test('visibilitychange pauses and resumes animation loop cleanly', () => {
+  const { doc, docListeners, activeRafs } = bootStudio();
+  assert.ok(activeRafs.size > 0, 'animation starts active on boot');
+  doc.hidden = true;
+  for (const fn of docListeners.visibilitychange) fn();
+  assert.equal(activeRafs.size, 0, 'animation pauses when tab is hidden');
+  doc.hidden = false;
+  for (const fn of docListeners.visibilitychange) fn();
+  assert.ok(activeRafs.size > 0, 'animation resumes when tab becomes visible');
+});
+
+test('video recorder error, empty-chunk stop, and PNG export failure recover cleanly', () => {
+  let stoppedTracks = 0;
+  let recorderInstance = null;
+  class MockMediaRecorder {
+    static isTypeSupported() { return true; }
+    constructor() { this.state = 'inactive'; recorderInstance = this; }
+    start() { this.state = 'recording'; }
+    stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
+  }
+  const { elements, doc } = bootStudio({
+    MediaRecorder: MockMediaRecorder,
+  });
+  elements.get('ascii-canvas').captureStream = () => ({
+    getTracks: () => [{ stop: () => { stoppedTracks++; } }],
+  });
+  const btnVideo = elements.get('btn-video');
+  const btnPng = elements.get('btn-png');
+  const feedback = elements.get('export-feedback');
+
+  // 1. Recorder error mid-recording cleans up state and reports error
+  btnVideo.trigger('click');
+  assert.ok(recorderInstance);
+  assert.equal(btnVideo.textContent, 'Stop recording…');
+  recorderInstance.onerror();
+  assert.equal(stoppedTracks, 1);
+  assert.match(btnVideo.textContent, /^Record loop/);
+  assert.equal(feedback.textContent, 'Video recording failed in this browser.');
+  assert.equal(feedback.classList.contains('error'), true);
+
+  // 2. Empty-chunk stop reports recoverable feedback
+  btnVideo.trigger('click');
+  recorderInstance.stop();
+  assert.equal(stoppedTracks, 2);
+  assert.equal(feedback.textContent, 'No video frames captured.');
+  assert.equal(feedback.classList.contains('error'), true);
+
+  // 3. PNG export error does not throw and surfaces feedback
+  const origCreate = doc.createElement;
+  doc.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (tag.toUpperCase() === 'CANVAS') {
+      el.toBlob = () => { throw new Error('canvas tainted'); };
+    }
+    return el;
+  };
+  assert.doesNotThrow(() => btnPng.trigger('click'));
+  assert.equal(feedback.textContent, 'PNG export failed.');
+  assert.equal(feedback.classList.contains('error'), true);
+});
