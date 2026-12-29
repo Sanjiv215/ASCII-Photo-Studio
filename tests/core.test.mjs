@@ -358,3 +358,23 @@ test('failed recording startup releases capture tracks and restores playback', (
   assert.match(record.textContent, /^Record loop/);
   assert.match(elements.get('export-feedback').textContent, /Could not start/);
 });
+
+test('PNG download keeps the original source name while asynchronous encoding runs', () => {
+  let complete, savedName;
+  const mockState = {
+    grid: { cols: 10, rows: 10 }, cellAspect: 1, progress: 1, animMode: 'static',
+    sourceName: 'photo-one.jpg'
+  };
+  const sandbox = vm.createContext({
+    state: mockState,
+    document: { createElement: () => ({ toBlob: (cb) => { complete = cb; } }) },
+    renderAsciiToCanvas() {},
+    downloadBlob(_blob, filename) { savedName = filename; },
+    showFeedback() {},
+  });
+  vm.runInContext(routine('safeBaseName') + '\n' + routine('downloadPng'), sandbox);
+  sandbox.downloadPng();
+  mockState.sourceName = 'photo-two.jpg';
+  complete(new Blob(['png']));
+  assert.equal(savedName, 'photo-one.png');
+});

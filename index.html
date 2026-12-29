@@ -1886,6 +1886,7 @@
       outW = Math.round(outH * aspect);
     }
     const exportCanvas = document.createElement('canvas');
+    const filename = `${safeBaseName()}.png`;
     const savedProgress = state.progress;
     const renderProgress = state.animMode === 'static' || savedProgress >= 1 ? 1 : savedProgress;
     try {
@@ -1895,7 +1896,7 @@
           showFeedback('PNG export failed.', true);
           return;
         }
-        downloadBlob(blob, `${safeBaseName()}.png`);
+        downloadBlob(blob, filename);
         showFeedback(`Saved PNG (${outW}×${outH})`);
       }, 'image/png');
     } catch {
