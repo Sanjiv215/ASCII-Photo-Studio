@@ -1858,10 +1858,18 @@
       ta.setAttribute('readonly', '');
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand && document.execCommand('copy');
-      ta.remove();
+      const previousFocus = document.activeElement;
+      let ok = false;
+      try {
+        document.body.appendChild(ta);
+        ta.select();
+        ok = Boolean(document.execCommand && document.execCommand('copy'));
+      } catch {
+        ok = false;
+      } finally {
+        ta.remove();
+        previousFocus?.focus?.({ preventScroll: true });
+      }
       if (ok) showFeedback(`Copied ${state.grid.cols}×${state.grid.rows} text`);
       else showFeedback('Copy blocked by browser. Use Download .txt.', true);
     }

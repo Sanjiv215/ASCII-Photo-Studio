@@ -378,3 +378,25 @@ test('PNG download keeps the original source name while asynchronous encoding ru
   complete(new Blob(['png']));
   assert.equal(savedName, 'photo-one.png');
 });
+
+test('clipboard fallback cleans up and reports blocked copies even when execCommand throws', async () => {
+  let removed = false, focused = false, feedback;
+  const sandbox = vm.createContext({
+    state: { grid: { text: 'ASCII', cols: 5, rows: 1 } },
+    navigator: { clipboard: { writeText: async () => { throw Error('denied'); } } },
+    document: {
+      activeElement: { focus() { focused = true; } },
+      createElement: () => ({
+        style: {}, setAttribute() {}, select() {}, remove() { removed = true; }
+      }),
+      body: { appendChild() {} },
+      execCommand() { throw Error('unsupported'); }
+    },
+    showFeedback: (msg, error) => { feedback = { msg, error }; },
+  });
+  vm.runInContext(routine('copyAsciiText'), sandbox);
+  await sandbox.copyAsciiText();
+  assert.equal(removed, true);
+  assert.equal(focused, true);
+  assert.deepEqual(feedback, { msg: 'Copy blocked by browser. Use Download .txt.', error: true });
+});
