@@ -1937,8 +1937,9 @@
     }
     if (!state.grid) return;
 
+    let stream;
     try {
-      const stream = els.canvas.captureStream(30);
+      stream = els.canvas.captureStream(30);
       const recorder = new MediaRecorder(stream, { mimeType: fmt.mime });
       recordChunks = [];
       recordCancelled = false;
@@ -1946,11 +1947,6 @@
 
       const prevMode = state.animMode;
       const wasPlaying = state.playing;
-      if (state.animMode === 'static') {
-        state.animMode = 'scanline';
-      }
-      state.progress = 0;
-      setPlaying(true);
 
       let recordErrored = false;
       const finalizeRecording = () => {
@@ -1995,6 +1991,11 @@
       };
 
       recorder.start();
+      if (state.animMode === 'static') {
+        state.animMode = 'scanline';
+      }
+      state.progress = 0;
+      setPlaying(true);
       els.btnVideo.textContent = 'Stop recording…';
       showFeedback('Recording 4s reveal…');
 
@@ -2004,6 +2005,7 @@
         }
       }, 4000);
     } catch {
+      if (stream) stream.getTracks().forEach((t) => t.stop());
       activeRecorder = null;
       showFeedback('Could not start MediaRecorder in this browser.', true);
     }

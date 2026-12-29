@@ -336,3 +336,25 @@ test('video recorder error, empty-chunk stop, and PNG export failure recover cle
   assert.equal(feedback.textContent, 'PNG export failed.');
   assert.equal(feedback.classList.contains('error'), true);
 });
+
+test('failed recording startup releases capture tracks and restores playback', () => {
+  let stoppedTracks = 0;
+  class MockMediaRecorder {
+    static isTypeSupported() { return true; }
+    constructor() { this.state = 'inactive'; }
+    start() { throw new Error('start failed'); }
+  }
+  const { elements, activeRafs } = bootStudio({ MediaRecorder: MockMediaRecorder });
+  const canvas = elements.get('ascii-canvas');
+  canvas.captureStream = () => ({ getTracks: () => [{ stop() { stoppedTracks++; } }] });
+  const play = elements.get('btn-play');
+  const record = elements.get('btn-video');
+  play.trigger('click');
+  assert.equal(play.textContent, 'Play');
+  record.trigger('click');
+  assert.equal(stoppedTracks, 1);
+  assert.equal(activeRafs.size, 0);
+  assert.equal(play.textContent, 'Play');
+  assert.match(record.textContent, /^Record loop/);
+  assert.match(elements.get('export-feedback').textContent, /Could not start/);
+});
